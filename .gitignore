@@ -20,6 +20,19 @@ game_engine_osx
 *.smdh
 3ds_resources/
 
+# libraries
+box2d/
+build/
+glm/
+lua/
+LuaBridge/
+rapidjson/
+SDL2/
+SDL2_image/
+SDL2_mixer/
+SDL2_ttf/
+
+
 # XCode build artifacts
 osx_build_derived_data
 **.DS_Store
