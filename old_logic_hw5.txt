@@ -1,0 +1,1014 @@
+#include "SceneDB.h"
+#include "rapidjson/istreamwrapper.h"
+#include "SDL2/SDL.h"
+#include "SDL2_image/SDL_image.h"
+#include "SDL2_mixer/SDL_mixer.h"
+#include "SDL2_ttf/SDL_ttf.h"
+#include "Helper.h"
+#include "AudioHelper.h"
+#include "ImageDB.h"
+#include "TextDB.h"
+#include "AudioDB.h"
+#include <iostream>
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+
+static std::string obtain_word_after_phrase(const std::string& input, const std::string& phrase) {
+    //find pos of phrase in string
+    size_t pos = input.find(phrase);
+
+    //if phrase not found return empty
+    if (pos == std::string::npos) return "";
+
+    //find starting pos of next word
+    pos += phrase.length();
+    while (pos < input.size() && std::isspace(input[pos])) {
+        ++pos;
+    }
+
+    //if at end of string return empty
+    if (pos == input.size()) return "";
+
+    //find end pos of word
+    size_t endPos = pos;
+    while (endPos < input.size() && !std::isspace(input[endPos])) {
+        ++endPos;
+    }
+
+    return input.substr(pos, endPos - pos);
+}
+
+int main(int argc, char* argv[]) {
+
+    if (!std::filesystem::is_directory("resources/")) {
+        std::cout << "error: resources/ missing";
+        return 0;
+    }
+
+    if (!std::filesystem::is_regular_file("resources/game.config")) {
+        std::cout << "error: resources/game.config missing";
+        return 0;
+    }
+
+
+    std::string input = "";
+    std::ifstream ifs("resources/game.config");
+    rapidjson::IStreamWrapper isw(ifs);
+    rapidjson::Document game_config;
+    rapidjson::Document rendering_config;
+
+    game_config.ParseStream(isw);
+
+    if (!game_config.HasMember("initial_scene")) {
+        std::cout << "error: initial_scene unspecified";
+        return 0;
+    }
+
+    std::string scene_name = game_config["initial_scene"].GetString();
+
+    if (!std::filesystem::is_regular_file("resources/scenes/" + scene_name + ".scene")) {
+        std::cout << "error: scene " << scene_name << " is missing";
+        //should i return 0 here i dunno
+        return 0;
+    }
+
+    //scene input logic
+    rapidjson::Document initial_scene;
+    std::ifstream ifs_scene("resources/scenes/" + scene_name + ".scene");
+    if (!ifs_scene.is_open()) {
+        std::cout << "ifstream error\n";
+    }
+    rapidjson::IStreamWrapper isw_scene(ifs_scene);
+    initial_scene.ParseStream(isw_scene);
+    if (initial_scene.HasParseError()) {
+        std::cout << "parsing error\n";
+    }
+    SceneDB scene;
+
+    //changing this to 640x360 instead of 13x9
+    std::optional<int> x_dim = 640;
+    std::optional<int> y_dim = 360;
+
+    std::optional<int> clear_color_r = 255;
+    std::optional<int> clear_color_g = 255;
+    std::optional<int> clear_color_b = 255;
+    
+    float cam_offset_x = 0.0f;
+    float cam_offset_y = 0.0f;
+
+    //zoom factor
+    std::optional<float> zoom_factor;
+
+    if (std::filesystem::is_regular_file("resources/rendering.config")) {
+        //measure performance of using 2 ifstreams later
+        std::ifstream ifs2("resources/rendering.config");
+        rapidjson::IStreamWrapper isw2(ifs2);
+        rendering_config.ParseStream(isw2);
+        if (rendering_config.HasMember("x_resolution")) {
+            x_dim = rendering_config["x_resolution"].GetInt();
+        }
+        if (rendering_config.HasMember("y_resolution")) {
+            y_dim = rendering_config["y_resolution"].GetInt();
+        }
+        if (rendering_config.HasMember("clear_color_r")) {
+            clear_color_r = rendering_config["clear_color_r"].GetInt();
+        }
+        if (rendering_config.HasMember("clear_color_g")) {
+            clear_color_g = rendering_config["clear_color_g"].GetInt();
+        }
+        if (rendering_config.HasMember("clear_color_b")) {
+            clear_color_b = rendering_config["clear_color_b"].GetInt();
+        }
+        if (rendering_config.HasMember("cam_offset_x")) {
+            cam_offset_x = rendering_config["cam_offset_x"].GetFloat();
+        }
+        if (rendering_config.HasMember("cam_offset_y")) {
+            cam_offset_y = rendering_config["cam_offset_y"].GetFloat();
+        }
+        if (rendering_config.HasMember("zoom_factor")) {
+            zoom_factor = rendering_config["zoom_factor"].GetFloat();
+        }
+    }
+
+
+    if (game_config.HasMember("game_start_message")) {
+        //apparently we not doing this rn idk y
+        //std::cout << game_config["game_start_message"].GetString() << '\n';
+    }
+
+
+    const char* window_title = "";
+
+    if (game_config.HasMember("game_title")) {
+        window_title = game_config["game_title"].GetString();
+    }
+
+    //initializations
+    SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO);
+    TTF_Init();
+    AudioHelper::Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048);
+
+    //create a window
+    SDL_Window* game_window = Helper::SDL_CreateWindow(
+        window_title,
+        SDL_WINDOWPOS_UNDEFINED,
+        SDL_WINDOWPOS_UNDEFINED,
+        x_dim.value(),
+        y_dim.value(),
+        SDL_WINDOW_SHOWN
+    );
+
+    SDL_Renderer* game_renderer = Helper::SDL_CreateRenderer(
+        game_window,
+        -1,
+        SDL_RENDERER_PRESENTVSYNC | SDL_RENDERER_ACCELERATED
+    );
+
+    if(zoom_factor) {
+        //might be more optimal to use * instead of .value() idk
+        SDL_RenderSetScale(game_renderer, *zoom_factor, *zoom_factor);
+    }
+
+    //new push_actors
+    scene.push_actors(initial_scene, game_renderer);
+
+    //sort by render_order val
+    scene.sorted_actors = scene.actors;
+
+    //std::cout << game_start_message << '\n';
+    bool first_iteration = true;
+    bool win_con = false;
+    bool lose_con = false;
+    int health = 3;
+    int score = 0;
+    //glm::ivec2 move_dir(0, 0);
+
+
+
+    //std::cout << std::filesystem::current_path() << "\n";
+
+    //grabbing images
+    ImageDB images;
+    TextDB texts;
+    AudioDB audio;
+    size_t img_iter = 0;
+    size_t txt_iter = 0;
+
+    if (game_config.HasMember("intro_image")) {
+        const auto& intro_imgs = game_config["intro_image"].GetArray();
+
+        for (const auto& img : intro_imgs) {
+            std::string full_img_path = "resources/images/";
+            std::string test_valid = img.GetString();
+            test_valid += ".png";
+            full_img_path += test_valid;
+
+            if (!std::filesystem::is_regular_file(full_img_path)) {
+                std::cout << "error: missing image " << img.GetString();
+                exit(0);
+            }
+            SDL_Texture* new_img = IMG_LoadTexture(game_renderer, full_img_path.c_str());
+
+            images.intro_images.push_back(new_img);
+        }
+
+        //grabbing text
+        if (game_config.HasMember("intro_text")) {
+            const auto& intro_txt = game_config["intro_text"].GetArray();
+
+            for (const auto& txt : intro_txt) {
+                std::string valid_txt = txt.GetString();
+                texts.intro_text.push_back(valid_txt);
+            }
+
+            if (game_config.HasMember("font")) {
+                std::string full_font_path = "resources/fonts/";
+                std::string font_name = game_config["font"].GetString();
+                full_font_path += font_name + ".ttf";
+                if (!std::filesystem::is_regular_file(full_font_path)) {
+                    std::cout << "error: font " << font_name << " missing";
+                    exit(0);
+                }
+                texts.font_path = full_font_path;
+            }
+            else {
+                std::cout << "error: text render failed. No font configured";
+                exit(0);
+            }
+        }
+    }
+
+    if (game_config.HasMember("game_over_bad_image")) {
+        std::string full_img_path = "resources/images/";
+        std::string test_valid = game_config["game_over_bad_image"].GetString();
+        test_valid += ".png";
+        full_img_path += test_valid;
+
+        SDL_Texture* new_img = IMG_LoadTexture(game_renderer, full_img_path.c_str());
+
+        images.bad_end_images.push_back(new_img);
+    }
+
+    if (game_config.HasMember("game_over_bad_audio")) {
+        std::string music_name = game_config["game_over_bad_audio"].GetString();
+        std::string full_music_path = "";
+        if (std::filesystem::is_regular_file("resources/audio/" + music_name + ".wav")) {
+            full_music_path = "resources/audio/" + music_name + ".wav";
+        }
+        else if (std::filesystem::is_regular_file("resources/audio/" + music_name + ".ogg")) {
+            full_music_path = "resources/audio/" + music_name + ".ogg";
+        }
+        //not sure if error checking necessary, will add if needed here
+        audio.bad_end_audio.push_back(full_music_path);
+    }
+
+    if (game_config.HasMember("game_over_good_image")) {
+        std::string full_img_path = "resources/images/";
+        std::string test_valid = game_config["game_over_good_image"].GetString();
+        test_valid += ".png";
+        full_img_path += test_valid;
+
+        SDL_Texture* new_img = IMG_LoadTexture(game_renderer, full_img_path.c_str());
+
+        images.good_end_images.push_back(new_img);
+    }
+
+    if (game_config.HasMember("game_over_good_audio")) {
+        std::string music_name = game_config["game_over_good_audio"].GetString();
+        std::string full_music_path = "";
+        if (std::filesystem::is_regular_file("resources/audio/" + music_name + ".wav")) {
+            full_music_path = "resources/audio/" + music_name + ".wav";
+        }
+        else if (std::filesystem::is_regular_file("resources/audio/" + music_name + ".ogg")) {
+            full_music_path = "resources/audio/" + music_name + ".ogg";
+        }
+        //not sure if error checking necessary, will add if needed here
+        audio.good_end_audio.push_back(full_music_path);
+    }
+
+    if (game_config.HasMember("font")) {
+        std::string full_font_path = "resources/fonts/";
+        std::string font_name = game_config["font"].GetString();
+        full_font_path += font_name + ".ttf";
+        if (!std::filesystem::is_regular_file(full_font_path)) {
+            std::cout << "error: font " << font_name << " missing";
+            exit(0);
+        }
+        texts.font_path = full_font_path;
+    }
+
+    //font config
+    texts.font = TTF_OpenFont(texts.font_path.c_str(), 16);
+
+    //audio stuff (put these in functions later for hw6 or whatever)
+    if (game_config.HasMember("intro_bgm")) {
+        std::string music_name = game_config["intro_bgm"].GetString();
+        std::string full_music_path = "";
+        if (std::filesystem::is_regular_file("resources/audio/" + music_name + ".wav")) {
+            full_music_path = "resources/audio/" + music_name + ".wav";
+        }
+        else if (std::filesystem::is_regular_file("resources/audio/" + music_name + ".ogg")) {
+            full_music_path = "resources/audio/" + music_name + ".ogg";
+        }
+        else {
+            std::cout << "error: failed to play audio clip " << music_name;
+            exit(0);
+        }
+
+        audio.intro_audio.push_back(full_music_path);
+
+        //might as well init audio files here cuz y not
+        Mix_Chunk* intro_audio = AudioHelper::Mix_LoadWAV(audio.intro_audio.back().c_str());
+
+        AudioHelper::Mix_PlayChannel(0, intro_audio, -1);
+    }
+    if (game_config.HasMember("gameplay_audio")) {
+        std::string music_name = game_config["gameplay_audio"].GetString();
+        std::string full_music_path = "";
+        if (std::filesystem::is_regular_file("resources/audio/" + music_name + ".wav")) {
+            full_music_path = "resources/audio/" + music_name + ".wav";
+        }
+        else if (std::filesystem::is_regular_file("resources/audio/" + music_name + ".ogg")) {
+            full_music_path = "resources/audio/" + music_name + ".ogg";
+        }
+        //not sure if error checking necessary, will add if needed here
+        audio.gameplay_audio.push_back(full_music_path);
+    }
+
+    //HUD logic
+    if (game_config.HasMember("hp_image")) {
+        std::string life_img = game_config["hp_image"].GetString();
+        std::string full_life_path = "resources/images/" + life_img + ".png";
+        images.life_img = IMG_LoadTexture(game_renderer, full_life_path.c_str());
+    }
+
+    //want this outside the loop
+    bool intro_running = true;
+    bool begin_standard_gameplay = false;
+    bool begin_gameplay_audio = false;
+    size_t audio_only_once = 0;
+    size_t audio_only_once_bad = 0;
+    size_t audio_only_once_good = 0;
+    bool begin_ending = false;
+    bool ending_over = false;
+    bool no_player = false;
+
+    int last_frame_damaged = -1;
+
+    while (input != "quit") {
+
+        int player_idx = scene.player_idx;
+
+        if (player_idx == -1) {
+            no_player = true;
+        }
+        else if (!game_config.HasMember("hp_image")) {
+            std::cout << "error: player actor requires an hp_image be defined";
+            exit(0);
+        }
+
+        /*if (input == "n") {
+            move_dir = glm::ivec2(0, -1);
+        }
+        else if (input == "e") {
+            move_dir = glm::ivec2(1, 0);
+        }
+        else if (input == "s") {
+            move_dir = glm::ivec2(0, 1);
+        }
+        else if (input == "w") {
+            move_dir = glm::ivec2(-1, 0);
+        }
+        else {
+            move_dir = glm::ivec2(0, 0);
+        }*/
+
+        //gonna do rendering logic right here for now
+        //(until i see a reason to do it elsewhere)
+        SDL_Event next_event;
+
+        bool sdl_quit = false;
+        bool next_img = false;
+        bool next_txt = false;
+        bool more_img = false;
+        bool more_txt = false;
+
+        glm::vec2 move_dir = glm::vec2(0.0f, 0.0f);
+
+        //just boilerplate code from lecture ig?
+        while (Helper::SDL_PollEvent(&next_event)) {
+
+            if (next_event.type == SDL_QUIT) {
+                sdl_quit = true;
+            }
+            if (next_event.type == SDL_MOUSEBUTTONDOWN) {
+                if (next_event.button.button == SDL_BUTTON_LEFT) {
+                    next_img = true;
+                    next_txt = true;
+                }
+            }
+            if (next_event.type == SDL_KEYDOWN) {
+                switch (next_event.key.keysym.scancode) {
+                case SDL_SCANCODE_SPACE:
+                    if (!begin_standard_gameplay) {
+                        next_img = true;
+                        next_txt = true;
+                    }
+                    break;
+                case SDL_SCANCODE_RETURN:
+                case SDL_SCANCODE_KP_ENTER:
+                    if (!begin_standard_gameplay) {
+                        next_img = true;
+                        next_txt = true;
+                    }
+                    break;
+                case SDL_SCANCODE_UP:
+                    move_dir.y = -0.02f;
+                    break;
+                case SDL_SCANCODE_DOWN:
+                    move_dir.y = 0.02f;
+                    break;
+                case SDL_SCANCODE_LEFT:
+                    move_dir.x = -0.02f;
+                    break;
+                case SDL_SCANCODE_RIGHT:
+                    move_dir.x = 0.02f;
+                    break;
+                case SDL_SCANCODE_W:
+                    move_dir.y = -0.02f;
+                    break;
+                case SDL_SCANCODE_S:
+                    move_dir.y = 0.02f;
+                    break;
+                case SDL_SCANCODE_A:
+                    move_dir.x = -0.02f;
+                    break;
+                case SDL_SCANCODE_D:
+                    move_dir.x = 0.02f;
+                    break;
+                default:
+                    break;
+                }
+            }
+            if (!no_player && !intro_running) {
+
+                if (glm::length(move_dir) > 0.0f) {
+                    //gotta make everything a float 
+                    move_dir = glm::normalize(move_dir);
+                }
+            
+
+                //i suppose dialogue wouldn't print unless theres a player
+                int player_x = scene.actors[player_idx]->transform_position.x;
+                int player_y = scene.actors[player_idx]->transform_position.y;
+
+                glm::ivec2 target_pos = scene.actors[player_idx]->transform_position + glm::vec2(move_dir);
+
+                //****ANTIQUATED**** collision check for player
+                /*
+                bool blocker = false;
+                for (size_t i = 0; i < scene.actors.size(); ++i) {
+                    if (i == player_idx) {
+                        continue;
+                    }
+                    if (scene.actors[i]->blocking &&
+                        scene.actors[i]->transform_position == target_pos) {
+                        blocker = true;
+                    }
+                }
+                */
+               /*
+                if (blocker) {
+
+                }
+                else {
+                    std::pair<int, int> new_coords = { target_pos.x, target_pos.y };
+                    if (target_pos != scene.actors[player_idx]->transform_position) {
+                        scene.move_actor(new_coords, scene.actors[player_idx]);
+                    }
+                    player_x = target_pos.x;
+                    player_y = target_pos.y;
+                }
+                */
+            }
+
+        }
+
+        //apparently have to sort every frame, makes sense tho
+        std::sort(scene.sorted_actors.begin(), scene.sorted_actors.end(), [](const auto& a, const auto& b) {
+
+            int prio_a = a->transform_position.y;
+            int prio_b = b->transform_position.y;
+            if (a->render_order) {
+                prio_a = a->render_order.value();
+            }
+            if (b->render_order) {
+                prio_b = b->render_order.value();
+            }
+            if (prio_a == prio_b) {
+                //dunno why this order reversed
+                return a->actor_id < b->actor_id;
+            }
+            return prio_a < prio_b;
+            });
+
+        size_t last_img_index = images.intro_images.size() - 1;
+        size_t last_txt_index = texts.intro_text.size() - 1;
+        if (images.intro_images.empty()) {
+            last_img_index = 0;
+        }
+        if (texts.intro_text.empty()) {
+            last_txt_index = 0;
+        }
+
+        if (next_txt) {
+            if (txt_iter < last_txt_index) {
+                ++txt_iter;
+            }
+            else if (txt_iter == last_txt_index
+                && img_iter == last_img_index) {
+                ++txt_iter;
+                ++img_iter;
+                if (!audio.intro_audio.empty()
+                    && std::filesystem::is_regular_file(audio.intro_audio.back())) {
+                    AudioHelper::Mix_HaltChannel(0);
+                }
+                begin_standard_gameplay = true;
+                begin_gameplay_audio = true;
+                intro_running = false;
+            }
+        }
+        if (next_img) {
+            if (img_iter < last_img_index) {
+                ++img_iter;
+            }
+        }
+
+        SDL_SetRenderDrawColor(
+            game_renderer,
+            clear_color_r.value(),
+            clear_color_g.value(),
+            clear_color_b.value(),
+            255
+        );
+        SDL_RenderClear(game_renderer);
+
+        //check if intro exists
+        if (images.intro_images.empty() && texts.intro_text.empty()) {
+            begin_standard_gameplay = true;
+            begin_gameplay_audio = true;
+            intro_running = false;
+        }
+
+        if (!begin_standard_gameplay) {
+            if (img_iter < images.intro_images.size() && !images.intro_images.empty()) {
+                Helper::SDL_RenderCopy(
+                    game_renderer,
+                    images.intro_images[img_iter],
+                    nullptr,
+                    nullptr
+                );
+                more_img = true;
+            }
+            //reuse iter for text as well
+            if (txt_iter < texts.intro_text.size() && !texts.intro_text.empty()) {
+                //gemini recommended method for creating the text and placing it
+                texts.draw_text(texts.intro_text[txt_iter], game_renderer, 25, y_dim.value() - 50);
+                more_txt = true;
+            }
+        }
+        //check if gameplay exists
+        if (scene.actors.empty()) {
+            begin_ending = true;
+        }
+        else if (!begin_ending && !intro_running) {
+            //begin looping music
+            if (begin_gameplay_audio && audio_only_once == 0 && !audio.gameplay_audio.empty()) {
+                Mix_Chunk* gameplay_audio = AudioHelper::Mix_LoadWAV(audio.gameplay_audio.back().c_str());
+                AudioHelper::Mix_PlayChannel(0, gameplay_audio, -1);
+                ++audio_only_once;
+            }
+
+            //if (!first_iteration) {
+            //npc movement
+            /*for (size_t i = 0; i < scene.actors.size(); ++i) {
+                if (i != player_idx) {
+                    scene.actors[i]->position += scene.actors[i]->velocity;
+                }
+            }*/
+            //} 
+
+                //****ANTIQUATED**** npc collision
+            
+            for (size_t i = 0; i < scene.actors.size(); ++i) {
+                bool collided = false;
+                int curr_actor_id = scene.actors[i]->actor_id;
+                glm::ivec2 new_pos = scene.actors[i]->transform_position + scene.actors[i]->velocity;
+                if (i == player_idx || scene.actors[i]->velocity == glm::ivec2(0, 0)) {
+                    continue;
+                }
+                else {
+                    std::pair<int, int> actor_coords = { new_pos.x,new_pos.y };
+            
+                    /*if (scene.actors[i]->velocity.x > 0) {
+                        actor_coords.first = scene.actors[i]->position.x - scene.actors[i]->velocity.x + (scene.actors[i]->velocity.x / scene.actors[i]->velocity.x);
+                    }
+                    else if (scene.actors[i]->velocity.x < 0) {
+                        actor_coords.first = scene.actors[i]->position.x + scene.actors[i]->velocity.x + (scene.actors[i]->velocity.x / scene.actors[i]->velocity.x);
+                    }
+                    else {
+                        actor_coords.first = scene.actors[i]->position.x - scene.actors[i]->velocity.x;
+                    }
+                    if (scene.actors[i]->velocity.y > 0) {
+                        actor_coords.second = scene.actors[i]->position.y - scene.actors[i]->velocity.y + (scene.actors[i]->velocity.y / scene.actors[i]->velocity.y);
+                    }
+                    else if (scene.actors[i]->velocity.y < 0) {
+                        actor_coords.second = scene.actors[i]->position.y + scene.actors[i]->velocity.y + (scene.actors[i]->velocity.y / scene.actors[i]->velocity.y);
+                    }
+                    else {
+                        actor_coords.second = scene.actors[i]->position.y - scene.actors[i]->velocity.y;
+                    }*/
+
+                    for (size_t j = 0; j < scene.map[actor_coords].size(); ++j) {
+
+                        auto target_actor = scene.map[actor_coords][j];
+                        if (target_actor->actor_id != curr_actor_id
+                            && target_actor->blocking) {
+                            collided = true;
+                            break;
+                        }
+                    }
+                }
+                if (Helper::GetFrameNumber() != 0 && Helper::GetFrameNumber() % 60 == 0) {
+                    //think collison needs to be checked by frame?
+                    if (collided) {
+                    //scene.actors[i]->position -= scene.actors[i]->velocity;
+                    scene.actors[i]->velocity *= -1;
+                    }
+                    else {
+                        scene.actors[i]->transform_position = new_pos;
+                        std::pair<int, int> new_coords = { new_pos.x,new_pos.y };
+                        scene.move_actor(new_coords, scene.actors[i]);
+                    }
+                }
+            }
+
+            //logic must happen before rendering actors
+            //starting to think ts aint necessary but idk
+            std::vector<std::pair<size_t, size_t>> messages;
+            if (player_idx != -1) {
+
+                //i suppose dialogue wouldn't print unless theres a player
+                int player_x = scene.actors[player_idx]->transform_position.x;
+                int player_y = scene.actors[player_idx]->transform_position.y;
+                
+                for (size_t k = 0; k < scene.actors.size(); ++k) {
+                    //player can have dialogue right?
+                    //if (k == player_idx) {
+                    //    continue;
+                    //}
+                    //contact check
+                    if (scene.actors[k]->transform_position == glm::ivec2(player_x + 1, player_y)
+                        || scene.actors[k]->transform_position == glm::ivec2(player_x, player_y + 1)
+                        || scene.actors[k]->transform_position == glm::ivec2(player_x + 1, player_y + 1)
+                        || scene.actors[k]->transform_position == glm::ivec2(player_x - 1, player_y)
+                        || scene.actors[k]->transform_position == glm::ivec2(player_x, player_y - 1)
+                        || scene.actors[k]->transform_position == glm::ivec2(player_x - 1, player_y - 1)
+                        || scene.actors[k]->transform_position == glm::ivec2(player_x + 1, player_y - 1)
+                        || scene.actors[k]->transform_position == glm::ivec2(player_x - 1, player_y + 1)) {
+                        if (!scene.actors[k]->nearby_dialogue.empty()) {
+
+                            if (scene.actors[k]->nearby_dialogue.find("health down") != std::string::npos) {
+                                int curr_frame = Helper::GetFrameNumber();
+                                if (last_frame_damaged == -1 || curr_frame >= last_frame_damaged + 180) {
+                                    --health;
+                                    last_frame_damaged = Helper::GetFrameNumber();
+                                }
+                            }
+                            else if (scene.actors[k]->nearby_dialogue.find("score up") != std::string::npos) {
+                                if (!scene.actors[k]->scored) {
+                                    ++score;
+                                    scene.actors[k]->scored = true;
+                                }
+                            }
+                            else if (scene.actors[k]->nearby_dialogue.find("game over") != std::string::npos) {
+                                begin_ending = true;
+                                lose_con = true;
+                            }
+                            else if (scene.actors[k]->nearby_dialogue.find("you win") != std::string::npos) {
+                                begin_ending = true;
+                                win_con = true;
+                            }
+                            else if (scene.actors[k]->nearby_dialogue.find("proceed to") != std::string::npos) {
+                                std::string new_scene_name = obtain_word_after_phrase(scene.actors[k]->nearby_dialogue, "proceed to");
+                                if (!std::filesystem::is_regular_file("resources/scenes/" + new_scene_name + ".scene")) {
+                                    std::cout << "error: scene " << new_scene_name << " is missing";
+                                    return 0;
+                                }
+
+                                scene.actors.clear();
+                                scene.sorted_actors.clear();
+                                scene.map.clear();
+                                //don't think this is necessary
+                                //scene.templates.clear();
+                                rapidjson::Document next_scene;
+                                std::ifstream ifs_scene("resources/scenes/" + new_scene_name + ".scene");
+                                rapidjson::IStreamWrapper isw_scene(ifs_scene);
+                                next_scene.ParseStream(isw_scene);
+                                scene.push_actors(next_scene, game_renderer);
+                                //still necesary
+                                scene.sorted_actors = scene.actors;
+                                //call renderclear?
+                                SDL_RenderClear(game_renderer);
+                                break;
+                            }
+
+                            std::pair nearby = { k, 0 };
+                            messages.push_back(nearby);
+                        }
+                    }
+                    else if (scene.actors[k]->transform_position == scene.actors[player_idx]->transform_position) {
+                        if (!scene.actors[k]->contact_dialogue.empty()) {
+
+                            if (scene.actors[k]->contact_dialogue.find("health down") != std::string::npos) {
+                                int curr_frame = Helper::GetFrameNumber();
+                                if (last_frame_damaged == -1 || curr_frame >= last_frame_damaged + 180) {
+                                    --health;
+                                    last_frame_damaged = Helper::GetFrameNumber();
+                                }
+                            }
+                            else if (scene.actors[k]->contact_dialogue.find("score up") != std::string::npos) {
+                                if (!scene.actors[k]->scored) {
+                                    ++score;
+                                    scene.actors[k]->scored = true;
+                                }
+                            }
+                            else if (scene.actors[k]->contact_dialogue.find("game over") != std::string::npos) {
+                                begin_ending = true;
+                                lose_con = true;
+                            }
+                            else if (scene.actors[k]->contact_dialogue.find("you win") != std::string::npos) {
+                                begin_ending = true;
+                                win_con = true;
+                            }
+                            else if (scene.actors[k]->contact_dialogue.find("proceed to") != std::string::npos) {
+                                //DRY violation i gotta work on later maybe
+                                std::string new_scene_name = obtain_word_after_phrase(scene.actors[k]->contact_dialogue, "proceed to");
+                                if (!std::filesystem::is_regular_file("resources/scenes/" + new_scene_name + ".scene")) {
+                                    std::cout << "error: scene " << new_scene_name << " is missing";
+                                    return 0;
+                                }
+
+                                scene.actors.clear();
+                                scene.sorted_actors.clear();
+                                scene.map.clear();
+                                //don't think this is necessary
+                                //scene.templates.clear();
+                                rapidjson::Document next_scene;
+                                std::ifstream ifs_scene("resources/scenes/" + new_scene_name + ".scene");
+                                rapidjson::IStreamWrapper isw_scene(ifs_scene);
+                                next_scene.ParseStream(isw_scene);
+                                scene.push_actors(next_scene, game_renderer);
+                                //necessary
+                                scene.sorted_actors = scene.actors;
+                                //call renderclear?
+                                SDL_RenderClear(game_renderer);
+                                break;
+                            }
+
+                            std::pair contact = { k, 1 };
+                            messages.push_back(contact);
+                        }
+                        //think this line no longer relevant?
+                        //line[line.size() - 1] = scene.actors[player_idx]->view[0];
+                    }
+                }
+            }
+
+
+            // don't necessarily need to add a curr_zoom float here, but if we want to change
+            // this value dynamically in the future it could be useful
+            float curr_zoom = 1.0f;
+            if (zoom_factor) {
+                curr_zoom = *zoom_factor;
+            }
+            
+            SDL_RenderSetScale(game_renderer, curr_zoom, curr_zoom);
+
+            //iterating through every actor of current scene
+            for (size_t i = 0; i < scene.sorted_actors.size(); ++i) {
+                if (scene.sorted_actors[i]->view_image) {
+                    SDL_FRect dest_rect;
+                    //assuming this is where transform_position goes?
+                    //not sure what to do for source rect
+                    //much of this syntax inspired by gemini queries
+                    float actor_image_w = 0.0f;
+                    float actor_image_h = 0.0f;
+                    Helper::SDL_QueryTexture(
+                        scene.sorted_actors[i]->view_image,
+                        &actor_image_w,
+                        &actor_image_h
+                    );
+
+                    glm::vec2 cam_pos = glm::vec2(0.0f, 0.0f);
+
+                if (player_idx != -1) {
+                    cam_pos.x = scene.actors[player_idx]->transform_position.x;
+                    cam_pos.y = scene.actors[player_idx]->transform_position.y;
+
+                    cam_pos.x += cam_offset_x;
+                    cam_pos.y += cam_offset_y;
+                }
+
+                    //origin is center not top left
+                    //revised with camera logic
+
+                    //doing away with times 100 multiplications?
+                    float camera_x = cam_pos.x * 100.0f;
+                    float camera_y = cam_pos.y * 100.0f;
+                    dest_rect.x = (scene.sorted_actors[i]->transform_position.x * 100.0f) - camera_x + (x_dim.value() * 0.5f) / curr_zoom;
+                    dest_rect.y = (scene.sorted_actors[i]->transform_position.y * 100.0f) - camera_y + (y_dim.value() * 0.5f) / curr_zoom;
+
+                    dest_rect.w = static_cast<float>(actor_image_w) * glm::abs(scene.sorted_actors[i]->transform_scale.x);
+                    dest_rect.h = static_cast<float>(actor_image_h) * glm::abs(scene.sorted_actors[i]->transform_scale.y);
+
+                    SDL_FPoint center_pt = { scene.sorted_actors[i]->view_pivot_offset.x,
+                                            scene.sorted_actors[i]->view_pivot_offset.y };
+
+
+                    //if (static_cast<int>(scene.actors[i]->transform_rotation_degrees) % 180 == 90) {
+                    //    std::swap(center_pt.x, center_pt.y);
+                    //}
+
+                    //poor code practice forces me to do this
+                    //checking if pivot_x or pivot_y defined
+                    //if (scene.actors[i]->pivot_y) {
+                    //    center_pt.x = 0.0f;
+                    //}
+
+                    //if (scene.actors[i]->pivot_x) {
+                    //    center_pt.y = 0.0f;
+                    //}
+
+                    center_pt.x *= glm::abs(static_cast<float>(scene.sorted_actors[i]->transform_scale.x));
+                    center_pt.y *= glm::abs(static_cast<float>(scene.sorted_actors[i]->transform_scale.y));
+
+                    dest_rect.x -= center_pt.x;
+                    dest_rect.y -= center_pt.y;
+
+                    //dest_rect.x -= (center_pt.x * glm::abs(scene.actors[i]->transform_scale.x)) / 2.0f;
+                    //dest_rect.y -= (center_pt.y * glm::abs(scene.actors[i]->transform_scale.y)) / 2.0f;
+
+                    SDL_RendererFlip flip_flags = SDL_FLIP_NONE;
+                    if (scene.sorted_actors[i]->transform_scale.x < 0) {
+                        flip_flags = (SDL_RendererFlip)(flip_flags | SDL_FLIP_HORIZONTAL);
+                    }
+                    if (scene.sorted_actors[i]->transform_scale.y < 0) {
+                        flip_flags = (SDL_RendererFlip)(flip_flags | SDL_FLIP_VERTICAL);
+                    }
+
+                    //this the one i gotta use?
+                    Helper::SDL_RenderCopyEx(
+                        scene.sorted_actors[i]->actor_id,
+                        scene.sorted_actors[i]->name,
+                        game_renderer,
+                        scene.sorted_actors[i]->view_image,
+                        nullptr,
+                        &dest_rect,
+                        scene.sorted_actors[i]->transform_rotation_degrees,
+                        &center_pt,
+                        flip_flags
+                    );
+                }
+            }
+
+            // reset scale after drawing actors 
+            SDL_RenderSetScale(game_renderer, 1.0f, 1.0f);
+
+            //life drawing
+            if (player_idx != -1) {
+                float life_image_w = 0.0f;
+                float life_image_h = 0.0f;
+                Helper::SDL_QueryTexture(
+                    images.life_img,
+                    &life_image_w,
+                    &life_image_h
+                );
+                for (int j = 0; j < health; ++j) {
+                    SDL_FRect life_rect = {
+                        5 + (static_cast<float>(j) * (life_image_w + 5)),
+                        25,
+                        life_image_w,
+                        life_image_h
+                    };
+                    Helper::SDL_RenderCopy(
+                        game_renderer,
+                        images.life_img,
+                        nullptr,
+                        &life_rect
+                    );
+                }
+                if (game_config.HasMember("font")) {
+                    //make into reusable function later
+                    //still need to check for fonts annoyingly enough
+                    std::string score_info = "score : " + std::to_string(score);
+                    texts.draw_text(score_info, game_renderer, 5, 5);
+                }
+          
+                int m = messages.size();
+
+                for (size_t k = 0; k < messages.size(); ++k) {
+                    int y_dialogue = y_dim.value() - 50 - (m - 1 - k) * 50;
+
+                    if (messages[k].second == 0) {
+                        texts.draw_text(
+                            scene.actors[messages[k].first]->nearby_dialogue,
+                            game_renderer,
+                            25,
+                            y_dialogue
+                        );
+                    }
+                    else {
+                        texts.draw_text(
+                            scene.actors[messages[k].first]->contact_dialogue,
+                            game_renderer,
+                            25,
+                            y_dialogue
+                        );
+                    }
+                }
+            }
+
+            //health check
+            if (health <= 0) {
+                lose_con = true;
+                begin_ending = true;
+            }
+            
+        }
+        if (images.good_end_images.empty()
+         && images.bad_end_images.empty() && texts.ending_text.empty()) {
+            ending_over = true;
+        }
+        else if (begin_ending && !ending_over) {
+            if (lose_con) {
+                Helper::SDL_RenderCopy(
+                    game_renderer,
+                    images.bad_end_images[0],
+                    nullptr,
+                    nullptr
+                );
+
+                if (!audio.bad_end_audio.empty() && audio_only_once_bad == 0) {
+                    AudioHelper::Mix_HaltChannel(0);
+                    Mix_Chunk* bad_audio = AudioHelper::Mix_LoadWAV(audio.bad_end_audio.back().c_str());
+                    AudioHelper::Mix_PlayChannel(0, bad_audio, 0);
+                    ++audio_only_once_bad;
+                }
+            }
+            if (win_con) {
+                Helper::SDL_RenderCopy(
+                    game_renderer,
+                    images.good_end_images[0],
+                    nullptr,
+                    nullptr
+                );
+
+                if (!audio.good_end_audio.empty() && audio_only_once_good == 0) {
+                    AudioHelper::Mix_HaltChannel(0);
+                    Mix_Chunk* good_audio = AudioHelper::Mix_LoadWAV(audio.good_end_audio.back().c_str());
+                    AudioHelper::Mix_PlayChannel(0, good_audio, 0);
+                    ++audio_only_once_good;
+                }
+            }
+
+        }
+        //probably have to check for sdl_quit here?
+        if (ending_over && !sdl_quit) {
+            SDL_SetRenderDrawColor(
+                game_renderer,
+                clear_color_r.value(),
+                clear_color_g.value(),
+                clear_color_b.value(),
+                255
+            );
+        }
+
+        //debug img stuff
+        //std::cout << "Number of images: " << images.intro_images.size() << "\n";
+        //if (!images.intro_images.empty()) {
+        //    std::cout << "Texture 0 address: " << images.intro_images[0] << "\n";
+        //}
+
+        Helper::SDL_RenderPresent(game_renderer);
+
+        if (sdl_quit) {
+            //std::cout << game_config["game_over_bad_message"].GetString();
+            exit(0);
+        }
+    }
+
+    return 0;
+}

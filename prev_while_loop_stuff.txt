@@ -1,0 +1,279 @@
+size_t player_idx = scene.player_idx;
+
+        if (input == "n") {
+            move_dir = glm::ivec2(0, -1);
+        }
+        else if (input == "e") {
+            move_dir = glm::ivec2(1, 0);
+        }
+        else if (input == "s") {
+            move_dir = glm::ivec2(0, 1);
+        }
+        else if (input == "w") {
+            move_dir = glm::ivec2(-1, 0);
+        }
+        else {
+            move_dir = glm::ivec2(0,0);
+        }
+
+        int player_x = scene.actors[player_idx]->position.x;
+        int player_y = scene.actors[player_idx]->position.y;
+
+        glm::ivec2 target_pos = scene.actors[player_idx]->position + move_dir;
+        std::vector<std::pair<size_t,size_t>> messages;
+        
+        //needs to be declared in loop
+        bool new_scene = false;
+        std::string new_scene_name = "";
+
+        //if (!first_iteration) {
+            //npc movement
+            /*for (size_t i = 0; i < scene.actors.size(); ++i) {
+                if (i != player_idx) {
+                    scene.actors[i]->position += scene.actors[i]->velocity;
+                }
+            }*/
+        //} 
+
+            //npc collision
+            for (size_t i = 0; i < scene.actors.size(); ++i) {
+                bool collided = false;
+                int curr_actor_id = scene.actors[i]->actor_id;
+                glm::ivec2 new_pos = scene.actors[i]->position + scene.actors[i]->velocity;
+                if (i == player_idx || scene.actors[i]->velocity == glm::ivec2(0,0)) {
+                    continue;
+                }
+                else {
+                    std::pair<int,int> actor_coords = {new_pos.x,new_pos.y};
+                    /*if (scene.actors[i]->velocity.x > 0) {
+                        actor_coords.first = scene.actors[i]->position.x - scene.actors[i]->velocity.x + (scene.actors[i]->velocity.x / scene.actors[i]->velocity.x);
+                    }
+                    else if (scene.actors[i]->velocity.x < 0) {
+                        actor_coords.first = scene.actors[i]->position.x + scene.actors[i]->velocity.x + (scene.actors[i]->velocity.x / scene.actors[i]->velocity.x);
+                    }
+                    else {
+                        actor_coords.first = scene.actors[i]->position.x - scene.actors[i]->velocity.x;
+                    }
+                    if (scene.actors[i]->velocity.y > 0) {
+                        actor_coords.second = scene.actors[i]->position.y - scene.actors[i]->velocity.y + (scene.actors[i]->velocity.y / scene.actors[i]->velocity.y);
+                    }
+                    else if (scene.actors[i]->velocity.y < 0) {
+                        actor_coords.second = scene.actors[i]->position.y + scene.actors[i]->velocity.y + (scene.actors[i]->velocity.y / scene.actors[i]->velocity.y);
+                    }
+                    else {
+                        actor_coords.second = scene.actors[i]->position.y - scene.actors[i]->velocity.y;
+                    }*/
+                    
+                    for (size_t j = 0; j < scene.map[actor_coords].size(); ++j) {
+
+                        auto target_actor = scene.map[actor_coords][j];
+                        if (target_actor->actor_id != curr_actor_id
+                            && target_actor->blocking) {
+                            collided = true;
+                            break;
+                        }
+                    }
+                }
+                if (collided) {
+                    //scene.actors[i]->position -= scene.actors[i]->velocity;
+                    scene.actors[i]->velocity *= -1;
+                }
+                else if (!first_iteration) {
+                    scene.actors[i]->position = new_pos;
+                    std::pair<int,int> new_coords = {new_pos.x,new_pos.y};
+                    scene.move_actor(new_coords, scene.actors[i]);
+                }
+            }
+
+        //collision check
+        bool blocker = false;
+        for (size_t i = 0; i < scene.actors.size(); ++i) {
+            if (i == player_idx) {
+                continue;
+            }
+            if (scene.actors[i]->blocking &&
+                scene.actors[i]->position == target_pos) {
+                blocker = true;
+            }
+        }
+
+        if (blocker) {
+
+        }
+        else {
+            std::pair<int,int> new_coords = {target_pos.x, target_pos.y};
+            if (target_pos != scene.actors[player_idx]->position && !new_scene) {
+                scene.move_actor(new_coords, scene.actors[player_idx]);
+            }
+            player_x = target_pos.x;
+            player_y = target_pos.y;
+        }
+
+        //npc talking logic loop
+        for (size_t k = 0; k < scene.actors.size(); ++k) {
+            //contact check
+            if (scene.actors[k]->position == glm::ivec2(player_x + 1, player_y)
+                || scene.actors[k]->position == glm::ivec2(player_x, player_y + 1)
+                || scene.actors[k]->position == glm::ivec2(player_x + 1, player_y + 1)
+                || scene.actors[k]->position == glm::ivec2(player_x - 1, player_y)
+                || scene.actors[k]->position == glm::ivec2(player_x, player_y - 1)
+                || scene.actors[k]->position == glm::ivec2(player_x - 1, player_y - 1)
+                || scene.actors[k]->position == glm::ivec2(player_x + 1, player_y - 1)
+                || scene.actors[k]->position == glm::ivec2(player_x - 1, player_y + 1)) {
+                if (!scene.actors[k]->nearby_dialogue.empty()) {
+                    std::pair<size_t, size_t> vals;
+                    vals.first = k;
+                    vals.second = 0;
+                    messages.push_back(vals);
+                    if (scene.actors[k]->nearby_dialogue.find("health down") != std::string::npos) {
+                        --health;
+                    }
+                    else if (scene.actors[k]->nearby_dialogue.find("score up") != std::string::npos) {
+                        if (!scene.actors[k]->scored) {
+                            ++score;
+                            scene.actors[k]->scored = true;
+                        }
+                    }
+                    else if (scene.actors[k]->nearby_dialogue.find("game over") != std::string::npos) {
+                        lose_con = true;
+                    }
+                    else if (scene.actors[k]->nearby_dialogue.find("you win") != std::string::npos) {
+                        win_con = true;
+                    }
+                    else if (scene.actors[k]->nearby_dialogue.find("proceed to") != std::string::npos) {
+                        new_scene_name = obtain_word_after_phrase(scene.actors[k]->nearby_dialogue, "proceed to");
+                        new_scene = true;
+                    }
+                            
+                }
+            }
+            else if (scene.actors[k]->position == scene.actors[player_idx]->position) {
+                if (!scene.actors[k]->contact_dialogue.empty()) {
+                    std::pair<size_t, size_t> vals;
+                    vals.first = k;
+                    vals.second = 1;
+                    messages.push_back(vals);
+
+                    if (scene.actors[k]->contact_dialogue.find("health down") != std::string::npos) {
+                        --health;
+                    }
+                    else if (scene.actors[k]->contact_dialogue.find("score up") != std::string::npos) {
+                        if (!scene.actors[k]->scored) {
+                            ++score;
+                            scene.actors[k]->scored = true;
+                        }
+                    }
+                    else if (scene.actors[k]->contact_dialogue.find("game over") != std::string::npos) {
+                        lose_con = true;
+                    }
+                    else if (scene.actors[k]->contact_dialogue.find("you win") != std::string::npos) {
+                        win_con = true;
+                    }
+                    else if (scene.actors[k]->contact_dialogue.find("proceed to") != std::string::npos) {
+                        new_scene_name = obtain_word_after_phrase(scene.actors[k]->contact_dialogue, "proceed to");
+                        new_scene = true;
+                    }
+
+                }
+                        //think this line no longer relevant?
+                        //line[line.size() - 1] = scene.actors[player_idx]->view[0];
+            }
+        }
+        
+        for (int i = player_y - y_dim.value() / 2; i < player_y + (y_dim.value() / 2 + 1); ++i) {
+            std::string line = "";
+            for (int j = player_x - x_dim.value() / 2; j < player_x + (x_dim.value() / 2 + 1); ++j) {
+                std::pair<int,int> current_coords = {j,i};
+                //O(1) lookup instead of looping                
+                if (scene.map.count(current_coords) && !scene.map[current_coords].empty()) {
+                    std::sort(scene.map[current_coords].begin(), scene.map[current_coords].end(), ActorComp());
+                    line.push_back(scene.map[current_coords].back()->view[0]);
+                }
+                else {
+                    line.push_back(' ');
+                }
+
+                /*for (size_t k = 0; k < scene.actors.size(); ++k) {
+                    if (j == scene.actors[k]->position.x
+                        && i == scene.actors[k]->position.y) {
+                        //apparently i was misinterpreting what they wanted here
+                        std::sort(scene.map[current_coords].begin(), scene.map[current_coords].end(), ActorComp());
+                        line.push_back(scene.map[current_coords].back()->view[0]);
+                    }
+                    else {
+                        continue;
+                    }
+                    no_actor = false;
+                    break;
+                }*/
+        }
+        line.push_back('\n');
+        std::cout << line;
+    }
+
+        std::sort(messages.begin(), messages.end());
+
+        for (int i = 0; i < messages.size(); ++i) {
+            if (messages[i].second == 0) {
+                std::cout << scene.actors[messages[i].first]->nearby_dialogue;
+            }
+            else {
+                std::cout << scene.actors[messages[i].first]->contact_dialogue;
+            }
+            std::cout << '\n';
+        }
+
+        std::cout << "health : " << health << ", score : " << score << '\n';
+        
+        //new scene logic
+        if (new_scene) {
+            
+            if (!std::filesystem::is_regular_file("resources/scenes/" + new_scene_name + ".scene")) {
+                std::cout << "error: scene " << new_scene_name << " is missing";
+                return 0;
+            }
+
+            scene.actors.clear();
+            scene.map.clear();
+            //don't think this is necessary
+            //scene.templates.clear();
+            rapidjson::Document next_scene;
+            std::ifstream ifs_scene("resources/scenes/" + new_scene_name + ".scene");
+            rapidjson::IStreamWrapper isw_scene(ifs_scene);
+            next_scene.ParseStream(isw_scene);
+            scene.push_actors(next_scene);
+            //prevent input command from being pushed to next scene?
+            input = "";
+        }
+
+        if (health <= 0 || lose_con) {
+            if (game_config.HasMember("game_over_bad_message")) {
+                std::cout << game_config["game_over_bad_message"].GetString();
+            }
+            //std::cout << game_over_bad_message;
+            break;
+        }
+        if (win_con) {
+            if (game_config.HasMember("game_over_good_message")) {
+                std::cout << game_config["game_over_good_message"].GetString();
+            }
+            //std::cout << game_over_good_message;
+            break;
+        }
+
+        if (!new_scene) {
+            std::cout << "Please make a decision...\n";
+            std::cout << "Your options are \"n\", \"e\", \"s\", \"w\", \"quit\"\n";
+            std::cin >> input;
+            first_iteration = false;
+        }
+        else {
+            first_iteration = true;
+        }
+
+        if (input == "quit") {
+            if (game_config.HasMember("game_over_bad_message")) {
+                std::cout << game_config["game_over_bad_message"].GetString();
+            }
+            //std::cout << game_over_bad_message;
+        }
